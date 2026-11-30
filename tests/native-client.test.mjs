@@ -1033,3 +1033,85 @@ test('createProjectsFromDroppedEntries creates git and plain folder projects, de
   assert.equal(createdCalls[0].id, 'uuid-fallback');
   assert.equal(createdCalls[0].bound, undefined);
 });
+
+test('sidebarConversationStatuses aggregates running, waiting, stopping, subagents, project counts, and subscribes to store', () => {
+  const summaries = {
+    'c-run': { status: 2, trajectoryMetadata: { projectId: 'proj-a' } },
+    'c-wait': { status: 2, trajectoryMetadata: { projectId: 'proj-a' } },
+    'c-side': { status: 2, trajectoryMetadata: { projectId: 'proj-a', trajectoryType: 22 } },
+    'c-side-flag': { status: 2, isSideQuestion: true, trajectoryMetadata: { projectId: 'proj-a' } },
+    'c-stop': { status: 3, trajectoryMetadata: { projectId: 'proj-b' } },
+    'c-sub-parent': { status: 1, terminationReason: 4, notFullyIdle: false, trajectoryMetadata: { projectId: 'proj-b' } },
+    'c-sub-child': { status: 2, parentConversationId: 'c-sub-parent', nestingDepth: 1 },
+    'c-done': { status: 1, terminationReason: 4, notFullyIdle: false, trajectoryMetadata: { projectId: 'proj-a' } },
+    'c-killed': { status: 2, killed: true, trajectoryMetadata: { projectId: 'proj-a' } },
+    'c-archived-run': { status: 2, annotations: { archived: true }, trajectoryMetadata: { projectId: 'proj-a' } }
+  };
+  const projects = {
+    'proj-a': { name: 'Alpha' },
+    'proj-b': { name: 'Beta' }
+  };
+  const waitSnapshot = {
+    conversationId: 'c-wait',
+    status: 2,
+    turns: [{ startStepIndex: 0 }],
+    trajectorySlice: {
+      stepsSlice: { startIndex: 0 },
+      stepsInSlice: [{ step: { case: 'userInput', value: {} } }, { status: 9, step: { case: 'runCommand', value: {} } }]
+    }
+  };
+  const listeners = new Set();
+  const reduxStore = {
+    getState: () => ({ trajectorySummaries: { summaries }, projects: { projects } }),
+    dispatch() {},
+    subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); }
+  };
+  const anchor = {
+    '__reactFiber$sb': {
+      tag: 10, type: {}, memoizedProps: { value: { store: reduxStore } },
+      return: {
+        tag: 10, type: {}, memoizedProps: { value: { cascadeContext: { state: { agentStateProvider: { getState: () => waitSnapshot } } } } },
+        return: null
+      }
+    }
+  };
+  const projHeaderEl = {
+    '__reactFiber$ph': { tag: 5, memoizedProps: {}, return: { tag: 0, memoizedProps: { projectId: 'proj-a' }, return: null } }
+  };
+  const context = vm.createContext({
+    location: { pathname: '/c/c-wait' },
+    document: {
+      querySelector: sel => sel.includes('Message input') || sel.includes('customizations') ? anchor : null,
+      querySelectorAll: sel => sel.includes('Message input') ? [anchor] : []
+    }
+  });
+  vm.runInContext(readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8'), context);
+  const adapter = context.__agyNativeAdapter;
+
+  const snap = JSON.parse(JSON.stringify(adapter.sidebarConversationStatuses()));
+  assert.equal(snap.conversations['c-run'].state, 'running');
+  assert.equal(snap.conversations['c-wait'].state, 'waiting');
+  assert.equal(snap.conversations['c-wait'].waiting, true);
+  assert.equal(snap.conversations['c-stop'].state, 'stopping');
+  assert.equal(snap.conversations['c-sub-parent'].state, 'running');
+  assert.equal(snap.conversations['c-sub-parent'].subagentCount, 1);
+  assert.equal(snap.conversations['c-side'], undefined);
+  assert.equal(snap.conversations['c-side-flag'], undefined);
+  assert.equal(snap.conversations['c-sub-child'], undefined);
+  assert.equal(snap.conversations['c-done'], undefined);
+  assert.equal(snap.conversations['c-killed'], undefined);
+
+  assert.deepEqual(snap.projects.byId['proj-a'], { running: 1, waiting: 1, stopping: 0, total: 2 });
+  assert.deepEqual(snap.projects.byName.Alpha, { running: 1, waiting: 1, stopping: 0, total: 2 });
+  assert.deepEqual(snap.projects.byId['proj-b'], { running: 1, waiting: 0, stopping: 1, total: 2 });
+  assert.equal(adapter.sidebarProjectId(projHeaderEl), 'proj-a');
+
+  let called = 0;
+  const unsub = adapter.onStoreChange(() => called++);
+  assert.equal(typeof unsub, 'function');
+  for (const fn of listeners) fn();
+  assert.equal(called, 1);
+  unsub();
+  for (const fn of listeners) fn();
+  assert.equal(called, 1);
+});

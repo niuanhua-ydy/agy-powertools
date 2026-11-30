@@ -2488,3 +2488,375 @@ test('management Page keeps header and tabs sticky on scroll, toggles scrolled b
   assert.equal(resizeObservers[0].disconnected, true);
   panels.dispose();
 });
+
+test('sidebarRunningStatus highlights native row spinners without breaking row children, shows project count ripple, and cleans up', async () => {
+  const makeEl = (tag = 'div', attrsInit = {}) => {
+    const attrs = new Map(Object.entries(attrsInit));
+    const el = {
+      tagName: tag.toUpperCase(),
+      dataset: {},
+      className: '',
+      textContent: '',
+      children: [],
+      isConnected: true,
+      parentElement: null,
+      getAttribute: k => attrs.has(k) ? attrs.get(k) : null,
+      setAttribute: (k, v) => attrs.set(k, String(v)),
+      removeAttribute: k => attrs.delete(k),
+      hasAttribute: k => attrs.has(k),
+      append(...nodes) {
+        for (const n of nodes) { n.parentElement = this; n.isConnected = true; this.children.push(n); }
+      },
+      remove() {
+        this.isConnected = false;
+        if (this.parentElement) {
+          const idx = this.parentElement.children.indexOf(this);
+          if (idx >= 0) this.parentElement.children.splice(idx, 1);
+        }
+      },
+      closest(sel) {
+        for (let cur = this; cur; cur = cur.parentElement) {
+          if (sel.includes('button') && cur.tagName === 'BUTTON') return cur;
+          if (sel.includes('sidebar-project-status') && cur.dataset?.agyPowertoolsRoot === 'sidebar-project-status') return cur;
+          if (sel === '[data-testid="project-header-container"]' && cur.getAttribute?.('data-testid') === 'project-header-container') return cur;
+        }
+        return null;
+      },
+      querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
+      querySelectorAll(sel) {
+        const out = [];
+        const match = node => {
+          if (sel === 'svg, svg *, span, div') return ['SVG', 'SPAN', 'DIV', 'CIRCLE', 'G'].includes(node.tagName);
+          if (sel === '[data-agy-loading-target]') return node.hasAttribute('data-agy-loading-target');
+          if (sel === '.agy-sb-proj-count') return node.className === 'agy-sb-proj-count';
+          if (sel.includes('sidebar-project-status') && node.dataset?.agyPowertoolsRoot === 'sidebar-project-status') return true;
+          if (sel === '[data-testid="project-header"]' && node.getAttribute?.('data-testid') === 'project-header') return true;
+          return false;
+        };
+        const walk = node => {
+          for (const c of node.children || []) {
+            if (match(c)) out.push(c);
+            walk(c);
+          }
+        };
+        walk(this);
+        return out;
+      }
+    };
+    return el;
+  };
+
+  const makeRow = (cid, title) => {
+    const row = makeEl('div', { class: 'agy-sidebar-row' });
+    const link = makeEl('a', { href: `/c/${cid}` });
+    link.textContent = title;
+    link.closest = sel => sel === '.agy-sidebar-row' ? row : null;
+    const spinnerSvg = makeEl('svg');
+    const actionBtn = makeEl('button', { 'aria-label': 'More options' });
+    const btnSvg = makeEl('svg');
+    actionBtn.append(btnSvg);
+    row.append(link, spinnerSvg, actionBtn);
+    return { row, link, spinnerSvg, btnSvg };
+  };
+
+  const r1 = makeRow('conv-run', 'Refactor auth');
+  const r2 = makeRow('conv-wait', 'Deploy check');
+  const r3 = makeRow('conv-idle', 'Old chat');
+  const projBtn = makeEl('button', { 'data-testid': 'project-header', 'data-project-label': 'Core' });
+  const projContainer = makeEl('div', { 'data-testid': 'project-header-container' });
+  projContainer.append(projBtn);
+
+  const sidebar = makeEl('nav', { role: 'navigation', 'aria-label': 'Sidebar' });
+  sidebar.append(projContainer, r1.row, r2.row, r3.row);
+
+  let statusData = {
+    conversations: {
+      'conv-run': { state: 'running', subagentCount: 0, waiting: false },
+      'conv-wait': { state: 'waiting', subagentCount: 0, waiting: true }
+    },
+    projects: {
+      byId: { 'proj-1': { running: 1, waiting: 1, stopping: 0, total: 2 } },
+      byName: { Core: { running: 1, waiting: 1, stopping: 0, total: 2 } }
+    }
+  };
+  let storeListener = null;
+  let currentSettings = { enabled: true, sidebarRunningStatus: true, language: 'zh-CN' };
+
+  const p = page(true);
+  const styleProps = new Map();
+  p.document.documentElement.style = {
+    setProperty(k, v) { styleProps.set(k, v); },
+    removeProperty(k) { styleProps.delete(k); }
+  };
+  p.context.setTimeout = setTimeout;
+  p.context.clearTimeout = clearTimeout;
+  p.context.getComputedStyle = el => (el === r1.spinnerSvg || el === r2.spinnerSvg || el === r1.btnSvg)
+    ? { animationName: 'spin', backgroundColor: 'transparent' }
+    : { animationName: 'none', backgroundColor: 'transparent' };
+  p.document.createElement = tag => makeEl(tag);
+  p.document.querySelector = sel => sel.includes('Sidebar') ? sidebar : null;
+  p.document.querySelectorAll = sel => {
+    if (sel === '[data-agy-sidebar-state]') return [r1.row, r2.row, r3.row].filter(el => el.hasAttribute('data-agy-sidebar-state'));
+    if (sel === '[data-agy-loading-target]') return [r1.spinnerSvg, r2.spinnerSvg, r1.btnSvg].filter(el => el.hasAttribute('data-agy-loading-target'));
+    if (sel === '[data-agy-project-state]') return [projContainer].filter(el => el.hasAttribute('data-agy-project-state'));
+    if (sel.includes('sidebar-project-status')) return sidebar.querySelectorAll('[data-agy-powertools-root="sidebar-project-status"]');
+    return [];
+  };
+  sidebar.querySelectorAll = sel => {
+    if (sel === 'a[href^="/c/"]') return [r1.link, r2.link, r3.link];
+    if (sel.includes('project-header')) return [projContainer, projBtn];
+    return [];
+  };
+  p.context.__agyNativeAdapter.sidebarConversationStatuses = () => statusData;
+  p.context.__agyNativeAdapter.sidebarProjectId = el => el === projContainer ? 'proj-1' : '';
+  p.context.__agyNativeAdapter.onStoreChange = fn => { storeListener = fn; return () => { storeListener = null; }; };
+  p.context.__agyPowertoolsHost = raw => {
+    const req = JSON.parse(raw);
+    queueMicrotask(() => {
+      if (req.method === 'settings.set') currentSettings = { ...currentSettings, ...req.settings };
+      p.context.__agyPowertoolsReceive?.(req.id, currentSettings);
+    });
+  };
+  let panelsEnv = null;
+  p.context.__agyNativeAdapter.installPage = () => true;
+  p.context.__agyPanels = env => { panelsEnv = env; return { Page: () => null, Sidebar: () => null, dispose() {} }; };
+  p.context.__agyInitialSettings = { ...currentSettings };
+
+  vm.runInContext(source, p.context);
+  await new Promise(r => setTimeout(r, 20));
+
+  assert.equal(p.document.documentElement.hasAttribute('data-agy-sidebar-running'), true);
+  assert.equal(r1.row.getAttribute('data-agy-sidebar-state'), 'running');
+  assert.equal(r1.row.children.length, 3);
+  assert.equal(r1.spinnerSvg.getAttribute('data-agy-loading-target'), 'icon');
+  assert.equal(r1.btnSvg.getAttribute('data-agy-loading-target'), null);
+  assert.equal(r2.row.getAttribute('data-agy-sidebar-state'), 'waiting');
+  assert.equal(r2.spinnerSvg.getAttribute('data-agy-loading-target'), 'icon');
+  assert.equal(r3.row.getAttribute('data-agy-sidebar-state'), null);
+
+  assert.equal(projContainer.getAttribute('data-agy-project-state'), 'waiting');
+  assert.equal(projContainer.getAttribute('data-agy-project-running-count'), '2');
+  assert.equal(projContainer.querySelector('[data-agy-powertools-root="sidebar-project-status"]')?.querySelector('.agy-sb-proj-count')?.textContent, '2');
+
+  // When 1 chat is running, folder ripple still displays '1'
+  statusData = {
+    conversations: { 'conv-run': { state: 'stopping', subagentCount: 0, waiting: false } },
+    projects: { byId: { 'proj-1': { running: 0, waiting: 0, stopping: 1, total: 1 } }, byName: {} }
+  };
+  assert.equal(typeof storeListener, 'function');
+  storeListener();
+  await new Promise(r => setTimeout(r, 120));
+  assert.equal(r1.row.getAttribute('data-agy-sidebar-state'), 'stopping');
+  assert.equal(r2.row.getAttribute('data-agy-sidebar-state'), null);
+  assert.equal(r2.spinnerSvg.getAttribute('data-agy-loading-target'), null);
+  assert.equal(projContainer.getAttribute('data-agy-project-state'), 'stopping');
+  assert.equal(projContainer.getAttribute('data-agy-project-running-count'), '1');
+  assert.equal(projContainer.querySelector('[data-agy-powertools-root="sidebar-project-status"]')?.querySelector('.agy-sb-proj-count')?.textContent, '1');
+
+  // Never force opacity: 1 !important on native spinner targets (would freeze opacity animations)
+  assert.equal(source.includes('[data-agy-loading-target="dot"]{background-color:var(--agy-sb-spin-color)!important;opacity:1'), false);
+  assert.equal(styleProps.get('--agy-sb-color'), 'var(--primary,#3b82f6)');
+
+  await panelsEnv.change({ sidebarRunningColorPreset: 'emerald' });
+  assert.equal(styleProps.get('--agy-sb-color'), '#10B981');
+  await panelsEnv.change({ sidebarRunningColorPreset: 'custom', sidebarRunningColor: '#EC4899' });
+  assert.equal(styleProps.get('--agy-sb-color'), '#EC4899');
+
+  // Disabling sidebarRunningStatus clears state attributes, CSS color var, and project overlay cleanly
+  await panelsEnv.change({ sidebarRunningStatus: false });
+  assert.equal(p.document.documentElement.hasAttribute('data-agy-sidebar-running'), false);
+  assert.equal(styleProps.has('--agy-sb-color'), false);
+  assert.equal(r1.row.getAttribute('data-agy-sidebar-state'), null);
+  assert.equal(r1.spinnerSvg.getAttribute('data-agy-loading-target'), null);
+  assert.equal(projContainer.getAttribute('data-agy-project-state'), null);
+  assert.equal(projContainer.querySelector('[data-agy-powertools-root="sidebar-project-status"]'), null);
+
+  await panelsEnv.change({ sidebarRunningStatus: true });
+  assert.equal(p.document.documentElement.hasAttribute('data-agy-sidebar-running'), true);
+  assert.equal(r1.row.getAttribute('data-agy-sidebar-state'), 'stopping');
+  assert.equal(projContainer.querySelector('[data-agy-powertools-root="sidebar-project-status"]')?.querySelector('.agy-sb-proj-count')?.textContent, '1');
+
+  p.context.__agyPowertools.dispose();
+  assert.equal(p.document.documentElement.hasAttribute('data-agy-sidebar-running'), false);
+  assert.equal(storeListener, null);
+  assert.equal(r1.row.getAttribute('data-agy-sidebar-state'), null);
+  assert.equal(projContainer.getAttribute('data-agy-project-state'), null);
+});
+
+test('sidebarRunningStatus targets native Antigravity 4-dot spinner, task-running SVG, and data-cascade-id rows cleanly', async () => {
+  const matchesSimple = (node, part) => {
+    const p = part.trim();
+    if (!p) return false;
+    if (p === 'svg') return node.tagName === 'SVG';
+    if (p === 'span') return node.tagName === 'SPAN';
+    if (p === 'div') return node.tagName === 'DIV';
+    if (p === 'button') return node.tagName === 'BUTTON';
+    if (p === 'svg *') {
+      for (let cur = node.parentElement; cur; cur = cur.parentElement) {
+        if (cur.tagName === 'SVG') return true;
+      }
+      return false;
+    }
+    if (p === '.agy-sidebar-row') {
+      const cls = node.className || node.getAttribute?.('class') || '';
+      return String(cls).split(/\s+/).includes('agy-sidebar-row');
+    }
+    if (p === '[data-agy-powertools-root]') return node.hasAttribute('data-agy-powertools-root') || node.dataset?.agyPowertoolsRoot !== undefined;
+    if (p === '[data-cascade-id]') return node.hasAttribute('data-cascade-id');
+    if (p === '[data-agy-loading-target]') return node.hasAttribute('data-agy-loading-target');
+    if (p === '[data-agy-sidebar-state]') return node.hasAttribute('data-agy-sidebar-state');
+    if (p === 'a[href^="/c/"]') return node.tagName === 'A' && String(node.getAttribute('href') || '').startsWith('/c/');
+    const tidMatch = /^\[data-testid="([^"]+)"\]$/.exec(p);
+    if (tidMatch) return node.getAttribute('data-testid') === tidMatch[1];
+    return false;
+  };
+  const matchesSelector = (node, sel) => String(sel || '').split(',').some(part => matchesSimple(node, part));
+
+  const makeEl = (tag = 'div', attrsInit = {}) => {
+    const attrs = new Map(Object.entries(attrsInit));
+    const el = {
+      tagName: tag.toUpperCase(),
+      dataset: {},
+      className: attrsInit.class || '',
+      textContent: '',
+      children: [],
+      isConnected: true,
+      parentElement: null,
+      getAttribute: k => attrs.has(k) ? attrs.get(k) : null,
+      setAttribute: (k, v) => attrs.set(k, String(v)),
+      removeAttribute: k => attrs.delete(k),
+      hasAttribute: k => attrs.has(k),
+      append(...nodes) {
+        for (const n of nodes) { n.parentElement = this; n.isConnected = true; this.children.push(n); }
+      },
+      remove() {
+        this.isConnected = false;
+        if (this.parentElement) {
+          const idx = this.parentElement.children.indexOf(this);
+          if (idx >= 0) this.parentElement.children.splice(idx, 1);
+        }
+      },
+      closest(sel) {
+        for (let cur = this; cur; cur = cur.parentElement) {
+          if (matchesSelector(cur, sel)) return cur;
+        }
+        return null;
+      },
+      querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
+      querySelectorAll(sel) {
+        const out = [];
+        const walk = node => {
+          for (const c of node.children || []) {
+            if (matchesSelector(c, sel)) out.push(c);
+            walk(c);
+          }
+        };
+        walk(this);
+        return out;
+      }
+    };
+    return el;
+  };
+
+  const dotsRow = makeEl('div', {
+    class: 'agy-sidebar-row',
+    'data-testid': 'conversation-row-sidebar',
+    'data-cascade-id': 'conv-dots'
+  });
+  const spinnerWrap = makeEl('span', {
+    'data-testid': 'status-loading-spinner',
+    class: 'grid place-content-center shrink-0 opacity-70'
+  });
+  const dots = [0, 1, 2, 3].map(() => makeEl('span', { 'data-agent-state-dot': '', class: 'rounded-full bg-current' }));
+  spinnerWrap.append(...dots);
+  dotsRow.append(spinnerWrap);
+
+  const bgRow = makeEl('div', {
+    class: 'agy-sidebar-row',
+    'data-testid': 'conversation-row-sidebar',
+    'data-cascade-id': 'conv-bg'
+  });
+  const bgSvg = makeEl('svg', { 'data-testid': 'status-task-running', class: 'shrink-0 opacity-70' });
+  const bgCaret = makeEl('path', { 'data-agent-state-caret': '' });
+  bgSvg.append(bgCaret);
+  bgRow.append(bgSvg);
+
+  const sidebar = makeEl('nav', { role: 'navigation', 'aria-label': 'Sidebar' });
+  sidebar.append(dotsRow, bgRow);
+
+  const statusData = {
+    conversations: {
+      'conv-dots': { state: 'running', subagentCount: 0, waiting: false },
+      'conv-bg': { state: 'running', subagentCount: 0, waiting: false }
+    },
+    projects: { byId: {}, byName: {} }
+  };
+  let currentSettings = { enabled: true, sidebarRunningStatus: true, language: 'zh-CN' };
+
+  const p = page(true);
+  const styleProps = new Map();
+  p.document.documentElement.style = {
+    setProperty(k, v) { styleProps.set(k, v); },
+    removeProperty(k) { styleProps.delete(k); }
+  };
+  p.context.setTimeout = setTimeout;
+  p.context.clearTimeout = clearTimeout;
+  p.context.getComputedStyle = el => {
+    if (dots.includes(el)) return { animationName: 'agentStateDot', backgroundColor: 'rgb(204, 204, 204)' };
+    if (el === bgCaret) return { animationName: 'agentStateCaret', backgroundColor: 'transparent' };
+    return { animationName: 'none', backgroundColor: 'transparent' };
+  };
+  p.document.createElement = tag => makeEl(tag);
+  p.document.querySelector = sel => sel.includes('Sidebar') ? sidebar : null;
+  p.document.querySelectorAll = sel => {
+    if (sel === '[data-agy-sidebar-state]') return [dotsRow, bgRow].filter(el => el.hasAttribute('data-agy-sidebar-state'));
+    if (sel === '[data-agy-loading-target]') return sidebar.querySelectorAll(sel);
+    return [];
+  };
+  p.context.__agyNativeAdapter.sidebarConversationStatuses = () => statusData;
+  p.context.__agyNativeAdapter.onStoreChange = () => () => {};
+  p.context.__agyPowertoolsHost = raw => {
+    const req = JSON.parse(raw);
+    queueMicrotask(() => {
+      if (req.method === 'settings.set') currentSettings = { ...currentSettings, ...req.settings };
+      p.context.__agyPowertoolsReceive?.(req.id, currentSettings);
+    });
+  };
+  let panelsEnv = null;
+  p.context.__agyNativeAdapter.installPage = () => true;
+  p.context.__agyPanels = env => { panelsEnv = env; return { Page: () => null, Sidebar: () => null, dispose() {} }; };
+  p.context.__agyInitialSettings = { ...currentSettings };
+
+  vm.runInContext(source, p.context);
+  await new Promise(r => setTimeout(r, 20));
+
+  assert.equal(p.document.documentElement.hasAttribute('data-agy-sidebar-running'), true);
+  assert.equal(dotsRow.getAttribute('data-agy-sidebar-state'), 'running');
+  assert.equal(bgRow.getAttribute('data-agy-sidebar-state'), 'running');
+  assert.equal(spinnerWrap.getAttribute('data-agy-loading-target'), 'icon');
+  for (const dot of dots) {
+    assert.equal(dot.getAttribute('data-agy-loading-target'), null);
+  }
+  assert.equal(bgSvg.getAttribute('data-agy-loading-target'), 'icon');
+
+  // CSS assertions: direct theme-color + opacity: 1 !important on native indicator wrappers, never opacity: 1 on dots
+  assert.match(source, /html\[data-agy-sidebar-running\] :is\(\.agy-sidebar-row,\[data-testid="conversation-row-sidebar"\]\) :is\(\[data-testid="status-loading-spinner"\],\[data-testid="status-task-running"\]\)\{color:var\(--agy-sb-spin-color\)!important;opacity:1!important/);
+  assert.match(source, /html\[data-agy-sidebar-running\] :is\(\.agy-sidebar-row,\[data-testid="conversation-row-sidebar"\]\) \[data-testid="status-loading-spinner"\] \[data-agent-state-dot\]\{background-color:var\(--agy-sb-spin-color\)!important\}/);
+  assert.equal(source.includes('[data-agent-state-dot]{background-color:var(--agy-sb-spin-color)!important;opacity:1'), false);
+
+  await panelsEnv.change({ sidebarRunningStatus: false });
+  assert.equal(p.document.documentElement.hasAttribute('data-agy-sidebar-running'), false);
+  assert.equal(dotsRow.getAttribute('data-agy-sidebar-state'), null);
+  assert.equal(spinnerWrap.getAttribute('data-agy-loading-target'), null);
+  assert.equal(bgRow.getAttribute('data-agy-sidebar-state'), null);
+  assert.equal(bgSvg.getAttribute('data-agy-loading-target'), null);
+
+  await panelsEnv.change({ sidebarRunningStatus: true });
+  assert.equal(p.document.documentElement.hasAttribute('data-agy-sidebar-running'), true);
+  assert.equal(dotsRow.getAttribute('data-agy-sidebar-state'), 'running');
+
+  p.context.__agyPowertools.dispose();
+  assert.equal(p.document.documentElement.hasAttribute('data-agy-sidebar-running'), false);
+  assert.equal(dotsRow.getAttribute('data-agy-sidebar-state'), null);
+  assert.equal(bgRow.getAttribute('data-agy-sidebar-state'), null);
+});
