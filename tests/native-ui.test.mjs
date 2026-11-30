@@ -2116,8 +2116,8 @@ test('auto-check update banner shows one-click update/dismiss and optional autoI
   let runningIds = ['busy-conv-1'];
   let remoteReply = {
     status: 'available',
-    version: '2.17.0',
-    releaseUrl: 'https://github.com/WhiteBr1ck/agy-powertools/releases/tag/v2.17.0',
+    version: '2.98.0',
+    releaseUrl: 'https://github.com/WhiteBr1ck/agy-powertools/releases/tag/v2.98.0',
     notes: '## 中文说明\n- **体验优化**：新增低频自动查更新与轻量提醒',
     canInstall: true,
     dismissedVersion: '',
@@ -2186,7 +2186,7 @@ test('auto-check update banner shows one-click update/dismiss and optional autoI
       else if (msg.method === 'update.autoCheck') ctx.__agyPowertoolsReceive(msg.id, { ...remoteReply });
       else if (msg.method === 'update.dismiss') { remoteReply.dismissedVersion = msg.version; ctx.__agyPowertoolsReceive(msg.id, { ...remoteReply }); }
       else if (msg.method === 'update.install') ctx.__agyPowertoolsReceive(msg.id, { status: 'preparing', version: msg.version });
-      else if (msg.method === 'update.status') ctx.__agyPowertoolsReceive(msg.id, { status: 'completed', version: '2.17.0' });
+      else if (msg.method === 'update.status') ctx.__agyPowertoolsReceive(msg.id, { status: 'completed', version: '2.98.0' });
       else ctx.__agyPowertoolsReceive(msg.id, {});
     },
     MutationObserver: class { observe() {} disconnect() {} },
@@ -2223,11 +2223,11 @@ test('auto-check update banner shows one-click update/dismiss and optional autoI
   // Clicking dismiss persists update.dismiss and removes banner
   for (const fn of dismissBtn.listeners.get('click') || []) fn();
   await new Promise(r => setImmediate(r));
-  assert.equal(calls.some(c => c.method === 'update.dismiss' && c.version === '2.17.0'), true);
+  assert.equal(calls.some(c => c.method === 'update.dismiss' && c.version === '2.98.0'), true);
   assert.equal(banner.isConnected, false);
 
   // New version arrives + autoInstallUpdates enabled -> waits while runningIds non-empty, then auto-installs once idle
-  remoteReply = { ...remoteReply, version: '2.18.0', dismissedVersion: '' };
+  remoteReply = { ...remoteReply, version: '2.99.0', dismissedVersion: '' };
   await capturedEnv.change({ autoInstallUpdates: true });
   await capturedEnv.checkForUpdateNotice({ force: true });
   assert.equal(calls.some(c => c.method === 'update.install'), false, 'must wait while a turn is running');
@@ -2237,7 +2237,7 @@ test('auto-check update banner shows one-click update/dismiss and optional autoI
   mainPoll.fn();
   await new Promise(r => setImmediate(r));
   await new Promise(r => setImmediate(r));
-  assert.equal(calls.some(c => c.method === 'update.install' && c.version === '2.18.0'), true);
+  assert.equal(calls.some(c => c.method === 'update.install' && c.version === '2.99.0'), true);
 
   ctx.__agyPowertools.dispose();
 });
